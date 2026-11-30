@@ -68,18 +68,11 @@
     return new Blob([...files, ...directory, end], {type: mime + '.sheet'});
   }
 
-  function workbook(rows) {
-    const values = [
-      ['Магазин WB', 'МХ', 'Баркод (БК)', 'Артикул WB (НМ)', 'Название товара', 'Количество'],
-      ...rows.map(([mx, , barcode, name, quantity, article, store]) => [
-        String(store).trim(), String(mx), String(barcode), String(article), String(name),
-        String(quantity).trim() && Number.isFinite(Number(quantity)) ? Number(quantity) : String(quantity)
-      ])
-    ];
+  function workbook(values) {
     const sheetRows = values.map((row, index) => {
       const number = index + 1;
       const cells = row.map((value, column) => {
-        const ref = 'ABCDEF'[column] + number;
+        const ref = String.fromCharCode(65 + column) + number;
         return typeof value === 'number'
           ? `<c r="${ref}"><v>${value}</v></c>`
           : `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`;
@@ -108,21 +101,33 @@
         <cols><col min="1" max="1" width="34" customWidth="1"/><col min="2" max="2" width="14" customWidth="1"/>
         <col min="3" max="4" width="22" customWidth="1"/><col min="5" max="5" width="54" customWidth="1"/>
         <col min="6" max="6" width="16" customWidth="1"/></cols>
-        <sheetData>${sheetRows}</sheetData><autoFilter ref="A1:F${values.length}"/>
+        <sheetData>${sheetRows}</sheetData><autoFilter ref="A1:${String.fromCharCode(64 + values[0].length)}${values.length}"/>
       </worksheet>`
     });
   }
 
-  window.downloadStockXlsx = (rows, store) => {
+  function download(values, store, label) {
     const date = new Intl.DateTimeFormat('sv-SE', {timeZone: 'Europe/Moscow'}).format(new Date());
     const filename = Array.from(store.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')).slice(0, 90).join('');
-    const url = URL.createObjectURL(workbook(rows));
+    const url = URL.createObjectURL(workbook(values));
     const link = document.createElement('a');
     link.href = url;
-    link.download = `Остатки — ${filename} — ${date}.xlsx`;
+    link.download = `${label} — ${filename} — ${date}.xlsx`;
     document.body.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  window.downloadReplenishmentXlsx = (values, store) => download(values, store, 'К пополнению');
+  window.downloadStockXlsx = (rows, store) => {
+    const values = [
+      ['Магазин WB', 'МХ', 'Баркод (БК)', 'Артикул WB (НМ)', 'Название товара', 'Количество'],
+      ...rows.map(([mx, , barcode, name, quantity, article, store]) => [
+        String(store).trim(), String(mx), String(barcode), String(article), String(name),
+        String(quantity).trim() && Number.isFinite(Number(quantity)) ? Number(quantity) : String(quantity)
+      ])
+    ];
+    download(values, store, 'Остатки');
   };
 })();

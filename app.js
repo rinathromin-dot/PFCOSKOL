@@ -3,6 +3,13 @@ const address = $('reader');
 const status = $('status');
 const search = $('search');
 let rows = [];
+let stockPage = 0;
+const stockPageSize = 60;
+
+function showReadStatus(message) {
+  status.textContent = message;
+  $('read-status').textContent = message;
+}
 const stockFilter = $('stock-filter');
 const storeFilter = $('store-filter');
 const exportStoreStock = $('export-store-stock');
@@ -17,12 +24,17 @@ $('read-settings').open = !address.value;
 $('connect').onsubmit = event => {
   event.preventDefault();
   if (document.documentElement.dataset.pfcExtension !== 'ready') {
-    status.textContent = 'Установите расширение ПФЦ 0.6.1 и обновите страницу.';
+    showReadStatus('Включите расширение ПФЦ и обновите страницу. На телефоне используйте форму «Данные склада».');
     return;
   }
-  localStorage.setItem('pfc-reader-url', address.value);
-  status.textContent = 'Читаем остатки. Если Google запросит вход, подтвердите его в открывшейся вкладке.';
-  window.dispatchEvent(new CustomEvent('pfc:connect', {detail: address.value}));
+  let url;
+  try { url = mobileReaderAddress(address.value).href; }
+  catch (error) { showReadStatus(error.message); return; }
+  address.value = url;
+  mobileReaderInput.value = url;
+  localStorage.setItem('pfc-reader-url', url);
+  showReadStatus('Загружаем остатки… Если Google запросит вход, подтвердите его в открывшейся вкладке.');
+  window.dispatchEvent(new CustomEvent('pfc:connect', {detail: url}));
 };
 function storeName(row) {
   return row[1] === 'С товаром' ? String(row[6]).trim() : '';
@@ -69,7 +81,7 @@ function showStoreStock(key) {
   search.value = '';
   stockFilter.value = '';
   storeFilter.value = key;
-  renderStock();
+  resetStockPage();
   if (location.hash !== '#stock-view') history.pushState(null, '', '#stock-view');
   showView();
   $('stock').scrollIntoView();
@@ -142,8 +154,19 @@ function renderStock() {
   const count = found.reduce((total, row) => total + (Number(row[4]) || 0), 0);
   const locations = new Set(found.map(row => row[0])).size;
   $('count').textContent = 'МХ: ' + locations + ' · Строк: ' + found.length + ' · Всего: ' + count + ' шт.';
+  const pageCount = Math.max(1, Math.ceil(found.length / stockPageSize));
+  stockPage = Math.min(stockPage, pageCount - 1);
+  $('stock-empty').hidden = found.length > 0;
+  $('stock-empty').textContent = rows.length ? 'По этим фильтрам ничего не найдено.' : 'В сохранённом отчёте пока нет остатков.';
+  $('stock-results').hidden = !found.length;
+  $('stock-pages').hidden = pageCount === 1;
+  $('stock-page').textContent = (stockPage + 1) + ' из ' + pageCount;
+  $('stock-prev').disabled = stockPage === 0;
+  $('stock-next').disabled = stockPage === pageCount - 1;
+  $('stock-results').scrollTop = 0;
   const body = document.createDocumentFragment();
-  for (const row of found) {
+  const offset = stockPage * stockPageSize;
+  for (const row of found.slice(offset, offset + stockPageSize)) {
     const tr = document.createElement('tr');
     row.forEach((field, index) => {
       const cell = tr.insertCell();
@@ -182,10 +205,22 @@ function renderStock() {
   }
   document.querySelector('#stock tbody').replaceChildren(body);
 }
-search.addEventListener('input', renderStock);
-stockFilter.addEventListener('change', renderStock);
-storeFilter.addEventListener('change', renderStock);
-window.addEventListener('pfc:status', event => { status.textContent = event.detail; });
+function resetStockPage() {
+  stockPage = 0;
+  renderStock();
+}
+search.addEventListener('input', resetStockPage);
+stockFilter.addEventListener('change', resetStockPage);
+storeFilter.addEventListener('change', resetStockPage);
+for (const [id, step] of [['stock-prev', -1], ['stock-next', 1]]) {
+  $(id).onclick = () => {
+    stockPage += step;
+    renderStock();
+    $('stock-results').focus({preventScroll: true});
+    $('stock-results').scrollIntoView({block: 'start'});
+  };
+}
+window.addEventListener('pfc:status', event => showReadStatus(event.detail));
 function acceptStock(data) {
   if (!Array.isArray(data) || !data.every(row => Array.isArray(row) && row.length === 8 &&
       row.every(field => typeof field === 'string' || typeof field === 'number'))) {
@@ -197,14 +232,16 @@ function acceptStock(data) {
   renderDashboardStores();
   $('stock').hidden = false;
   $('summary').hidden = false;
-  status.textContent = 'МХ в отчёте: ' + new Set(rows.map(row => row[0])).size;
+  showReadStatus('Остатки загружены. МХ в отчёте: ' + new Set(rows.map(row => row[0])).size);
   renderSummary();
   mapLoaded = true;
   renderWarehouseMap();
-  renderStock();
+  resetStockPage();
   return true;
 }
-window.addEventListener('pfc:result', event => { acceptStock(event.detail); });
+window.addEventListener('pfc:result', event => {
+  if (!acceptStock(event.detail)) showReadStatus('Не удалось прочитать формат отчёта. Проверьте версию проекта чтения.');
+});
 $('import-stock').onsubmit = event => {
   event.preventDefault();
   const field = $('stock-data');
@@ -275,7 +312,6 @@ scanZone.value = ['warehouse', 'racks', 'pallets', 'custom'].includes(savedScanZ
   ? savedScanZone : scanAddresses.value.trim() ? 'custom' : 'warehouse';
 function updateScanZone() {
   scanAddresses.disabled = scanZone.value !== 'custom';
-  $('scan-parallel').disabled = !['custom', 'warehouse'].includes(scanZone.value);
   localStorage.setItem('pfc-scan-zone', scanZone.value);
 }
 scanZone.addEventListener('change', updateScanZone);
@@ -317,7 +353,7 @@ function startWarehouse(retry) {
     return;
   }
   $('progress').textContent = 'Запускаем обход…';
-  sendWarehouse('pfc:scan', {reader: address.value, writer: writer.value, addresses: scanAddresses.value, zone, catalog, retry, parallel: ['custom', 'warehouse'].includes(zone) && $('scan-parallel').checked});
+  sendWarehouse('pfc:scan', {reader: address.value, writer: writer.value, addresses: scanAddresses.value, zone, catalog, retry});
 }
 $('scan').onclick = () => startWarehouse(false);
 $('retry-scan').onclick = () => startWarehouse(true);
@@ -376,6 +412,41 @@ window.addEventListener('pfc:scan-progress', ({detail: job}) => {
 setInterval(pollWarehouse, 1500);
 pollWarehouse();
 
+function pollSharedScan() {
+  if (!address.value || document.hidden || document.documentElement.dataset.pfcSharedScan !== 'ready') return;
+  sendWarehouse('pfc:connect', {url: address.value.trim(), background: true, statusOnly: true});
+}
+
+let lastSharedScan = null;
+window.addEventListener('pfc:shared-scan', ({detail}) => {
+  if (!detail.error) lastSharedScan = detail.scanStatus;
+  const job = lastSharedScan;
+  const panel = $('shared-scan');
+  const title = $('shared-scan-title');
+  const summary = $('shared-scan-detail');
+  const bar = $('shared-scan-progress');
+  panel.hidden = false;
+  bar.hidden = true;
+  if (!job) {
+    title.textContent = detail.error ? 'Статус обхода недоступен' : 'Общий статус обхода МХ';
+    summary.textContent = detail.error || 'Складской ноутбук ещё не передал статус.';
+    return;
+  }
+  const working = job.phase === 'scan' || job.phase === 'save';
+  const stale = working && Date.now() - job.updated > 180000;
+  title.textContent = stale ? 'Обход давно не передавал статус' : {
+    scan: 'Идёт проверка МХ', save: 'Идёт запись результатов', done: 'Обход завершён', error: 'Обход остановился'
+  }[job.phase];
+  const checkedAt = new Date(job.updated).toLocaleString('ru-RU', {timeZone: 'Europe/Moscow'});
+  summary.textContent = `Проверено ${job.checked} из ${job.total} МХ · Проблемных: ${job.failed} · ${checkedAt} МСК` +
+    (detail.error ? ' · Связь с Google недоступна, показан последний статус' : '');
+  bar.hidden = !working || stale;
+  bar.max = job.total;
+  bar.value = job.checked;
+});
+setInterval(pollSharedScan, 45000);
+window.addEventListener('load', pollSharedScan, {once: true});
+
 function autoLoad() {
   if (!address.value || document.documentElement.dataset.pfcWarehouse !== 'ready') return;
   status.textContent = 'Загружаем последний сохранённый отчёт…';
@@ -431,7 +502,7 @@ function renderChanges(report) {
   $('changes-totals').hidden = true;
   missing.hidden = true;
   $('changes-table').hidden = true;
-  if (!report || report.unavailable || report.error) {
+  if (!report || report.unavailable || report.error || !Array.isArray(report.products) || !Array.isArray(report.missing)) {
     status.textContent = report?.error || (report?.unavailable
       ? 'В журнале пока нет полного обхода с подтверждёнными результатами.'
       : 'Для сравнения обновите расширение и приложение чтения.');
@@ -565,7 +636,10 @@ $('history-form').addEventListener('submit', event => event.preventDefault());
 for (const field of [historyMode, historyFrom, historyTo]) field.addEventListener('change', renderHistory);
 window.addEventListener('pfc:changes', ({detail: report}) => {
   automaticReport = report;
+  renderMaxActivity(report?.maxActivity);
   storeDeclines = report?.storeDeclines ?? [];
+  renderDemandRanking();
+  updateReplenishment(report?.replenishment);
   renderStoreSummary();
   if (storeDetails.open) renderStoreDetails();
   scanHistory = report?.snapshots ?? [];
@@ -1024,10 +1098,15 @@ function showView() {
   }
 }
 window.addEventListener('hashchange', () => {
+  if (location.hash === '#main-content') return;
   showView();
   window.scrollTo(0, 0);
 });
 showView();
+document.querySelector('.skip-link').onclick = event => {
+  event.preventDefault();
+  $('main-content').focus();
+};
 
 function locationAddresses(mode, fields) {
   const numeric = (value, min, max) => /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max;
@@ -1277,28 +1356,29 @@ sellerBatchButton.addEventListener('click', async event => {
 const transactionsButton = $('transactions-refresh');
 const transactionsStatus = $('transactions-status');
 let transactionsTimeout;
+let transactionsRequest = 0;
 let shipmentHistory;
 function refreshTransactions() {
   if (transactionsButton.disabled) return;
-  $('transactions-prepared').textContent = '—';
   if (document.documentElement.dataset.pfcTransactions !== 'ready') {
-    transactionsStatus.textContent = 'Обновите расширение ПФЦ до 1.0.0 и перезагрузите страницу.';
+    transactionsStatus.textContent = 'Проверьте, что расширение ПФЦ включено и настроено для адреса этого сайта, затем обновите страницу.';
     return;
   }
   transactionsButton.disabled = true;
+  const requestId = ++transactionsRequest;
   transactionsStatus.textContent = 'Открываем «Все транзакции» в фоне…';
   transactionsTimeout = setTimeout(() => {
     transactionsStatus.textContent = 'Расширение не ответило. Повторите чтение.';
     transactionsButton.disabled = false;
   }, 60000);
-  sendWarehouse('pfc:transactions', {writer: writer.value.trim()});
+  sendWarehouse('pfc:transactions', {writer: writer.value.trim(), requestId});
 }
 
 transactionsButton.addEventListener('click', refreshTransactions);
 
 
 window.addEventListener('pfc:transactions-result', ({detail}) => {
-  if (!transactionsButton.disabled) return;
+  if (!transactionsButton.disabled || (detail?.requestId !== undefined && detail.requestId !== transactionsRequest)) return;
   clearTimeout(transactionsTimeout);
   transactionsButton.disabled = false;
   if (!detail?.ok) {
@@ -1336,7 +1416,7 @@ if (window.matchMedia('(max-width: 720px)').matches) {
   });
   const readyTimeout = setTimeout(() => {
     ready.disconnect();
-    transactionsStatus.textContent = 'Расширение для транзакций не подключилось. Проверьте версию 0.11.5 и обновите страницу.';
+    transactionsStatus.textContent = 'Расширение для транзакций не подключилось. Проверьте, что расширение ПФЦ включено и настроено для адреса этого сайта, затем обновите страницу.';
   }, 8000);
   ready.observe(transactionsRoot, {attributes: true, attributeFilter: ['data-pfc-transactions']});
 }
@@ -1496,7 +1576,10 @@ $('shipment-period').addEventListener('change', () => {
 });
 
 function mobileReaderAddress(value) {
-  const url = new URL(value.trim());
+  let url;
+  try { url = new URL(value.trim()); }
+  catch { throw new Error('Укажите ссылку /exec из проекта Apps Script чтения.'); }
+  url.pathname = url.pathname.replace(/^\/macros\/u\/\d+\//, '/macros/').replace(/\/$/, '');
   if (url.origin !== 'https://script.google.com' ||
       !/^\/macros\/s\/[\w-]+\/exec\/?$/.test(url.pathname) || url.username || url.password) {
     throw new Error('Укажите ссылку /exec из проекта Apps Script чтения.');
@@ -1575,7 +1658,7 @@ window.addEventListener('message', event => {
     return;
   }
   acceptLocationCatalog(data.locations);
-  if (data.changes) window.dispatchEvent(new CustomEvent('pfc:changes', {detail: data.changes}));
+  window.dispatchEvent(new CustomEvent('pfc:changes', {detail: data.changes}));
   const today = new Intl.DateTimeFormat('ru-RU', {
     day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'Europe/Moscow'
   }).formatToParts(new Date()).filter(part => ['day', 'month', 'year'].includes(part.type))
@@ -1620,6 +1703,63 @@ function dashboardLayoutKey() {
   return 'pfc-dashboard-layout-' + (dashboardMobile.matches ? 'mobile' : 'desktop');
 }
 
+function setDashboardMinimum(card, value) {
+  if (Number.isInteger(value) && value >= 120 && value <= 1600) {
+    card.dataset.minimum = value;
+    card.style.setProperty('--dashboard-minimum', value + 'px');
+  } else {
+    delete card.dataset.minimum;
+    card.style.removeProperty('--dashboard-minimum');
+  }
+}
+
+function addDashboardResizeHandle(card) {
+  const grip = document.createElement('span');
+  grip.className = 'dashboard-resize-grip';
+  grip.title = 'Потяните за угол, чтобы изменить размер';
+  grip.setAttribute('aria-hidden', 'true');
+  card.append(grip);
+
+  let drag;
+  function finish(event, cancelled) {
+    if (drag?.pointer !== event.pointerId) return;
+    if (cancelled) {
+      card.dataset.width = drag.width;
+      setDashboardMinimum(card, drag.minimum);
+    }
+    const changed = card.dataset.width !== drag.width ||
+      card.dataset.minimum !== drag.originalMinimum;
+    drag = undefined;
+    card.classList.remove('is-resizing');
+    if (changed) saveDashboardLayout('Размер модуля сохранён.');
+  }
+
+  grip.onpointerdown = event => {
+    if (!dashboardEditing || dashboardMobile.matches || event.button !== 0 || drag) return;
+    event.preventDefault();
+    const bounds = card.getBoundingClientRect();
+    drag = {pointer: event.pointerId, x: event.clientX, y: event.clientY,
+      height: bounds.height, cardWidth: bounds.width, width: card.dataset.width,
+      originalMinimum: card.dataset.minimum, minimum: Number(card.dataset.minimum)};
+    grip.setPointerCapture(event.pointerId);
+    card.classList.add('is-resizing');
+  };
+  grip.onpointermove = event => {
+    if (drag?.pointer !== event.pointerId) return;
+    const dy = event.clientY - drag.y;
+    if (Math.abs(dy) > 3 || card.dataset.minimum !== drag.originalMinimum) {
+      setDashboardMinimum(card, Math.round(Math.max(120, Math.min(1600, drag.height + dy))));
+    }
+    const dx = event.clientX - drag.x;
+    const threshold = Math.abs(dashboardModules.clientWidth / 2 - drag.cardWidth) / 2 + 48;
+    card.dataset.width = drag.width === 'half'
+      ? (dx >= threshold ? 'full' : 'half')
+      : (dx <= -threshold ? 'half' : 'full');
+  };
+  grip.onpointerup = event => finish(event, false);
+  grip.onpointercancel = grip.onlostpointercapture = event => finish(event, true);
+}
+
 function restoreDashboardLayout() {
   let saved;
   try {
@@ -1633,9 +1773,10 @@ function restoreDashboardLayout() {
     const card = dashboardCards.find(module => module.dataset.dashboardModule === id);
     if (!card) continue;
     const settings = Array.isArray(saved) ? saved.find(item => item?.id === id) : null;
-    const defaultWidth = !dashboardMobile.matches && id !== 'trend' ? 'half' : 'full';
+    const defaultWidth = !dashboardMobile.matches && !['trend', 'max-activity'].includes(id) ? 'half' : 'full';
     card.dataset.width = ['half', 'full'].includes(settings?.width) ? settings.width : defaultWidth;
     card.dataset.height = dashboardHeights.some(([key]) => key === settings?.height) ? settings.height : 'normal';
+    setDashboardMinimum(card, settings?.minimum);
     dashboardModules.append(card);
   }
   requestAnimationFrame(() => dashboardCards.forEach(fitDashboardCard));
@@ -1646,7 +1787,8 @@ function saveDashboardLayout(message) {
   const layout = [...dashboardModules.children].map(card => ({
     id: card.dataset.dashboardModule,
     width: card.dataset.width,
-    height: card.dataset.height
+    height: card.dataset.height,
+    minimum: Number(card.dataset.minimum) || undefined
   }));
   try {
     localStorage.setItem(dashboardLayoutKey(), JSON.stringify(layout));
@@ -1664,6 +1806,7 @@ function refreshDashboardControls() {
     controls.next.disabled = !card.nextElementSibling;
     controls.width.textContent = card.dataset.width === 'half' ? 'На всю ширину' : 'На полширины';
     controls.height.value = card.dataset.height;
+    controls.minimum.value = card.dataset.minimum || '';
   }
 }
 
@@ -1693,6 +1836,22 @@ for (const card of dashboardCards) {
   height.setAttribute('aria-label', 'Размер: ' + name);
   height.replaceChildren(...dashboardHeights.map(([value, label]) => new Option(label, value)));
   handle.before(height);
+  const minimumLabel = document.createElement('label');
+  minimumLabel.className = 'dashboard-minimum';
+  minimumLabel.textContent = 'Мин. высота, px';
+  const minimum = document.createElement('input');
+  minimum.type = 'number';
+  minimum.min = '120';
+  minimum.max = '1600';
+  minimum.step = '1';
+  minimum.placeholder = 'Авто';
+  minimumLabel.append(minimum);
+  handle.before(minimumLabel);
+  minimum.onchange = () => {
+    if (!minimum.reportValidity()) return;
+    setDashboardMinimum(card, minimum.valueAsNumber);
+    saveDashboardLayout('Минимальная высота модуля изменена.');
+  };
   previous.textContent = '↑ Раньше';
   next.textContent = '↓ Позже';
   handle.textContent = 'Перетащить';
@@ -1711,6 +1870,7 @@ for (const card of dashboardCards) {
   };
   height.onchange = () => {
     card.dataset.height = height.value;
+    setDashboardMinimum(card);
     saveDashboardLayout('Высота модуля изменена.');
   };
   handle.addEventListener('dragstart', event => {
@@ -1740,7 +1900,8 @@ for (const card of dashboardCards) {
   });
 
   card.prepend(bar);
-  dashboardControls.set(card, {bar, previous, next, width, height});
+  addDashboardResizeHandle(card);
+  dashboardControls.set(card, {bar, previous, next, width, height, minimum});
 }
 
 dashboardEdit.onclick = () => {
@@ -1777,6 +1938,7 @@ function openStoreDetails(key, name) {
   $('store-detail-export').disabled = !hasStock;
   renderStoreDetails();
   storeDetails.showModal();
+  storeDetails.querySelector('form button').focus();
 }
 
 function renderStoreDetails() {
@@ -1815,6 +1977,7 @@ function renderStoreDetails() {
       for (const value of [name, barcode, article, was, now, '−' + (was - now)]) {
         row.insertCell().textContent = value;
       }
+      labelMobileCells(row, ['', 'БК', 'НМ', 'Было', 'Стало', 'Снижение']);
     }
     $('store-detail-table').hidden = !day.items.length;
   }
@@ -1850,3 +2013,220 @@ $('store-detail-export').addEventListener('click', () => {
   const stock = rows.filter(row => row[1] === 'С товаром' && storeKey(row) === detailStore.key);
   if (stock.length) window.downloadStockXlsx(stock, detailStore.name);
 });
+
+const scheduleStatusField = $('schedule-status');
+const scheduleEnabled = $('schedule-enabled');
+const scheduleSave = $('schedule-save');
+const scheduleDate = new Intl.DateTimeFormat('ru-RU', {
+  timeZone: 'Europe/Moscow', dateStyle: 'short', timeStyle: 'short'
+});
+
+$('scan-settings').addEventListener('toggle', () => {
+  if (!$('scan-settings').open) return;
+  if (document.documentElement.dataset.pfcSchedule !== 'ready') {
+    scheduleStatusField.textContent = 'Для автообхода обновите расширение Chrome до 1.0.5.';
+    return;
+  }
+  sendWarehouse('pfc:schedule');
+});
+scheduleSave.onclick = () => {
+  if (document.documentElement.dataset.pfcSchedule !== 'ready') {
+    scheduleStatusField.textContent = 'Для автообхода обновите расширение Chrome до 1.0.5.';
+    return;
+  }
+  scheduleSave.disabled = true;
+  sendWarehouse('pfc:schedule', {enabled: scheduleEnabled.checked, reader: address.value.trim(),
+    writer: writer.value.trim()});
+};
+window.addEventListener('pfc:schedule-result', ({detail}) => {
+  scheduleSave.disabled = false;
+  if (detail.error) {
+    scheduleStatusField.textContent = detail.error;
+    return;
+  }
+  scheduleEnabled.checked = detail.enabled;
+  const next = detail.enabled ? 'Следующий запуск ' + scheduleDate.format(detail.next) + ' МСК.' : 'Автообход выключен.';
+  const last = detail.last ? ' Последний запуск ' + scheduleDate.format(detail.last.slot) + ' МСК · ' + detail.last.status : '';
+  scheduleStatusField.textContent = next + last;
+});
+
+const replenishmentStore = $('replenishment-store');
+const replenishmentTarget = $('replenishment-target');
+const replenishmentExport = $('replenishment-export');
+const replenishmentFormat = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 2});
+let replenishment;
+let replenishmentRows = [];
+
+function updateReplenishment(report) {
+  replenishment = report;
+  const previous = replenishmentStore.value;
+  const names = [...new Set((report?.items ?? []).map(item => item.store))]
+    .sort((a, b) => a.localeCompare(b, 'ru'));
+  replenishmentStore.replaceChildren(...names.map(name => new Option(name, name)));
+  if (names.includes(previous)) replenishmentStore.value = previous;
+  loadReplenishmentTarget();
+}
+
+function replenishmentTargetKey() {
+  return 'pfc-replenishment-target:' + replenishmentStore.value;
+}
+
+function loadReplenishmentTarget() {
+  replenishmentTarget.value = localStorage.getItem(replenishmentTargetKey()) || '10';
+  renderReplenishment();
+}
+
+function renderReplenishment() {
+  const status = $('replenishment-status');
+  const body = $('replenishment-rows');
+  body.replaceChildren();
+  replenishmentRows = [];
+  replenishmentExport.disabled = true;
+  $('replenishment-table').hidden = true;
+  if (!replenishment?.date) {
+    status.textContent = replenishment?.activeCount === 0
+      ? 'В справочнике нет активных МХ. Добавьте их в настройках.'
+      : 'Не найден обход, покрывающий все текущие активные МХ. Сверьте справочник с журналом.';
+    return;
+  }
+  const target = replenishmentTarget.valueAsNumber;
+  if (!Number.isInteger(target) || target < 1 || target > 90) {
+    status.textContent = 'Укажите целевой запас от 1 до 90 дней.';
+    return;
+  }
+  const {period, date, stamp, items, scanCount} = replenishment;
+  const store = replenishmentStore.value;
+  status.textContent = `Последний полный обход: ${stamp} МСК. Расход оценён по снижению остатков за последние ${period} дней.`;
+  if (Number.isInteger(scanCount)) status.textContent += ` Полных обходов по разным дням: ${scanCount}.`;
+  if (scanCount === 1) status.textContent += ' Для расчёта расхода нужен ещё один полный обход в другой день.';
+  const report = items.filter(item => item.store === store).map(item => {
+    const daily = item.used ? item.units / item.used : null;
+    const days = daily > 0 && item.quantity !== null ? item.quantity / daily : null;
+    const suggested = daily === null || item.quantity === null ? null :
+      Math.max(0, Math.ceil(item.units * target / item.used - item.quantity));
+    const confidence = item.quantity === null ? 'Неполные сведения о НМ' :
+      !item.used ? 'Нет сопоставимых суток' : item.used < 7 ? 'Мало данных' : 'Оценка';
+    return {...item, daily, days, suggested, confidence};
+  }).sort((a, b) =>
+    (a.days ?? Infinity) - (b.days ?? Infinity) ||
+    (b.suggested ?? -1) - (a.suggested ?? -1) || a.article.localeCompare(b.article, 'ru', {numeric: true}));
+
+  if (!report.length) {
+    status.textContent += ' Нет позиций с определённым магазином.';
+    return;
+  }
+  const labels = ['НМ', 'Товар', 'Остаток, шт.', 'Расход, шт./сутки', 'Учтено дней', 'Запас, дней', 'Довезти, шт.', 'Оценка'];
+  replenishmentRows = [
+    ['Магазин WB', 'Дата обхода МСК', 'Целевой запас, дней', ...labels],
+    ...report.map(({article, name, quantity, daily, used, days, suggested, confidence}) => [
+      store, date, target, article, name, quantity ?? '—', daily ?? '—', `${used} из ${period}`,
+      days ?? '—', suggested ?? '—', confidence
+    ])
+  ];
+  for (const values of replenishmentRows.slice(1)) {
+    const row = body.insertRow();
+    values.slice(3).forEach((value, index) => {
+      const cell = row.insertCell();
+      cell.dataset.mobileLabel = labels[index];
+      cell.textContent = typeof value === 'number' ? replenishmentFormat.format(value) : value;
+    });
+  }
+  $('replenishment-table').hidden = false;
+  replenishmentExport.disabled = false;
+}
+
+replenishmentStore.addEventListener('change', loadReplenishmentTarget);
+replenishmentTarget.addEventListener('input', () => {
+  if (replenishmentStore.value && replenishmentTarget.value && replenishmentTarget.validity.valid) {
+    localStorage.setItem(replenishmentTargetKey(), replenishmentTarget.value);
+  }
+  renderReplenishment();
+});
+replenishmentExport.onclick = () => window.downloadReplenishmentXlsx(replenishmentRows, replenishmentStore.value);
+
+function rankStoreDemand(intervals) {
+  const stores = new Map();
+  const order = (a, b) => b.intervals.size - a.intervals.size || b.units - a.units ||
+    a.name.localeCompare(b.name, 'ru');
+  for (const {day, items} of intervals) {
+    for (const [name, , article, title, before, after] of items) {
+      if (before <= after) continue;
+      if (!stores.has(name)) stores.set(name, {name, intervals: new Set(), units: 0, products: new Map()});
+      const store = stores.get(name);
+      if (!store.products.has(article)) {
+        store.products.set(article, {article, name: title || 'НМ ' + article, intervals: new Set(), units: 0});
+      }
+      for (const entry of [store, store.products.get(article)]) {
+        entry.intervals.add(day);
+        entry.units += before - after;
+      }
+    }
+  }
+  return [...stores.values()].sort(order).slice(0, 10).map(store => ({
+    ...store, top: [...store.products.values()].sort(order)[0]
+  }));
+}
+
+function renderDemandRanking() {
+  const period = Number($('demand-period').value);
+  const latest = storeDeclines.at(-1)?.day;
+  const intervals = storeDeclines.filter(({day, fromDay}) => day > latest - period && fromDay === day - 1);
+  const ranking = $('demand-ranking');
+  ranking.replaceChildren();
+  $('demand-status').textContent = intervals.length
+    ? 'Сопоставлено ' + intervals.length + ' из ' + period + ' суток · среднее за все сопоставленные сутки'
+    : 'Нужны полные обходы за соседние дни.';
+  const stores = rankStoreDemand(intervals);
+  const toggle = $('demand-more');
+  const expanded = toggle.getAttribute('aria-expanded') === 'true';
+  toggle.hidden = stores.length <= 5;
+  toggle.textContent = expanded ? 'Свернуть до топ‑5' : 'Показать топ‑' + stores.length;
+  for (const [index, store] of stores.entries()) {
+    const row = ranking.insertRow();
+    row.hidden = !expanded && index >= 5;
+    const top = store.top;
+    row.insertCell().append(dashboardButton(store.name, () => openStoreDetails('store:' + store.name, store.name)));
+    const product = row.insertCell();
+    product.textContent = top.name;
+    const article = document.createElement('small');
+    article.textContent = 'НМ ' + top.article;
+    product.append(article);
+    row.insertCell().textContent = storeNumber.format(top.units);
+    row.insertCell().textContent = storeNumber.format(top.units / intervals.length);
+    row.setAttribute('role', 'row');
+    for (const cell of row.cells) cell.setAttribute('role', 'cell');
+    labelMobileCells(row, ['', 'Товар (НМ)', 'Количество, шт.', 'Среднее, шт./сутки']);
+  }
+  ranking.closest('table').hidden = !stores.length;
+  if (intervals.length && !ranking.children.length) {
+    $('demand-status').textContent += ' · Снижения по известным магазинам нет.';
+  }
+}
+
+$('demand-period').addEventListener('change', renderDemandRanking);
+
+$('demand-more').onclick = event => {
+  const button = event.currentTarget;
+  button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+  renderDemandRanking();
+};
+
+function renderMaxActivity(activity) {
+  $('max-activity').hidden = !activity;
+  if (!activity) return;
+  const rows = activity.periods?.[$('max-activity-period').value] ?? [];
+  $('max-activity-status').textContent = activity.error || (rows.length
+    ? 'Одобренных магазинов: ' + rows.length + ' · с визитами за период: ' + rows.filter(row => row.visits > 0).length
+    : 'Нет одобренных магазинов.');
+  $('max-activity-table').hidden = !rows.length;
+  const body = $('max-activity-rows');
+  body.replaceChildren();
+  for (const store of rows) {
+    const row = body.insertRow();
+    for (const value of [store.name, store.lastLabel || 'Нет визитов', store.days, store.visits, store.products, store.exports]) {
+      row.insertCell().textContent = value;
+    }
+    labelMobileCells(row, ['', 'Последний визит, МСК', 'Активных дней', 'Визитов', 'Карточек НМ', 'Запросов Excel']);
+  }
+}
+$('max-activity-period').addEventListener('change', () => renderMaxActivity(automaticReport?.maxActivity));
