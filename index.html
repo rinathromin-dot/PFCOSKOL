@@ -7,15 +7,41 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./pfc-192.png">
   <title>PFC Analitik</title>
-  <link rel="stylesheet" href="style.css?v=1.1.3">
-  <script src="stock-xlsx.js?v=1.0.6" defer></script>
-  <script src="app.js?v=1.1.3" defer></script>
+  <link rel="stylesheet" href="style.css?v=1.2.1">
+  <script src="stock-xlsx.js?v=1.3.1" defer></script>
+  <script src="app.js?v=1.3.1" defer></script>
+<style>
+:is(#server-presence,#status,#read-status,#mobile-reader-status):not(:empty)::before { content: ""; display: inline-block; width: .72em; height: .72em; margin-right: .55em; border-radius: 50%; background: #aebcc7; }
+:is(#server-presence,#status,#read-status,#mobile-reader-status)[data-state="ok"]::before { background: #80df91; }
+:is(#server-presence,#status,#read-status,#mobile-reader-status):is([data-state="warning"],[data-state="loading"])::before { background: #ffd166; }
+:is(#server-presence,#status,#read-status,#mobile-reader-status):is([data-state="late"],[data-state="error"])::before { background: #ff7777; }
+#map-grid {align-items:start}
+#map-grid:has(.pallets) {grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr))}
+#map-grid .map-cells {grid-template-columns:repeat(3,minmax(0,1fr))}
+#map-grid .pallets {grid-template-columns:repeat(5,minmax(0,1fr))}
+#stock-results table {width:100%;min-width:0;table-layout:fixed}
+#stock-results :is(td,th,button,a,.pill) {min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;box-sizing:border-box}
+#stock .filters {max-width:100%;flex-wrap:wrap}
+#stock .filters :is(label,select,input) {min-width:0;max-width:100%}
+@media(min-width:721px){
+ #stock-results :is(th,td) {padding:8px 4px;font-size:clamp(.75rem,1vw,.94rem)}
+ #stock-results th:nth-child(4) {width:17%}
+ #stock-results th:nth-child(3) {width:12%}
+ #stock-results th:nth-child(5) {width:8%}
+}
+#map-grid .map-cells button {height:auto;min-height:48px;line-height:1.28;padding:5px 3px;white-space:normal;}
+#map-grid .map-cells small {font-size:.77rem;line-height:1.3;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#dashboard .trend-plot {background-color:#f5f8fa;border-radius:8px}
+#dashboard .trend-point:not(.trend-missing) {background:#206787;border:2px solid white}
+#dashboard .trend-segment.shipment-average, #dashboard .shipment-legend span + span::before {background:#cf641b}
+#dashboard .shipment-column {background:#a2cedb}
+</style>
 </head>
 <body>
   <a class="skip-link" href="#main-content">К содержимому</a>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">П</span> PFC Analitik</a>
+      <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">П</span> PFC Analitik <small>v1.3.1</small></a>
       <nav class="view-nav" aria-label="Разделы склада">
         <a href="#stock-view" aria-current="page">Остатки</a>
         <a href="#dashboard">Дашборд</a>
@@ -59,14 +85,18 @@
           <button type="button" id="retry-save" class="secondary" hidden>Повторить запись</button>
         </div>
       </div>
+      <p id="server-presence" role="status">Связь с исполнителем: ожидаем данные.</p>
       <section id="shared-scan" class="shared-scan" aria-label="Общий статус обхода МХ" hidden>
         <strong id="shared-scan-title"></strong>
         <p id="shared-scan-detail"></p>
         <progress id="shared-scan-progress" aria-label="Общий прогресс обхода МХ" hidden></progress>
       </section>
+<section class="shared-scan" hidden id="seller-op"><strong>Проверка поставщиков</strong><p></p><progress aria-label="Проверка поставщиков"></progress></section>
+<section class="shared-scan" hidden id="transaction-op"><strong>Проверка транзакций</strong><p></p><progress aria-label="Проверка транзакций"></progress></section>
       <p id="progress" role="status"></p>
       <progress id="run-progress" aria-label="Прогресс проверки МХ" hidden></progress>
       <p id="scan-error" role="alert" hidden></p>
+      <p id="shared-scan-write-error" role="status"></p>
       <details id="issues" hidden><summary>Проблемные МХ</summary><ul></ul></details>
       <details id="seller-start-options">
         <summary>Начать проверку поставщиков с артикула</summary>
@@ -99,7 +129,7 @@
       </div>
       <p id="stock-empty" class="stock-empty" hidden></p>
       <div id="stock-results" class="table" tabindex="0" role="region" aria-label="Таблица остатков">
-        <table><thead><tr><th>МХ</th><th>Результат</th><th>Баркод</th><th>Название</th><th>Количество</th><th>Артикул WB</th><th>Магазин WB</th><th>Проверено МСК</th></tr></thead><tbody></tbody></table>
+        <table><thead><tr><th>МХ</th><th>Результат</th><th>Баркод</th><th>Название</th><th>Количество</th><th>Артикул WB</th><th>Магазин WB</th><th>Проверено МСК</th><th>Объём</th></tr></thead><tbody></tbody></table>
       </div>
       <div id="stock-pages" class="stock-pages" hidden>
         <button type="button" id="stock-prev" class="secondary">Назад</button>
@@ -134,7 +164,7 @@
         <p id="changes-missing" class="changes-gap" hidden></p>
         <div id="changes-tools" class="inventory-header" hidden>
           <div class="filters">
-            <label>Поиск<input id="changes-search" type="search" placeholder="Баркод, название или МХ"></label>
+            <label>Поиск<input id="changes-search" type="search" placeholder="Баркод, название, магазин или МХ"></label>
             <label>Тип изменения
               <select id="changes-kind">
                 <option value="">Все изменения</option><option value="gain">Прирост</option>
@@ -146,7 +176,7 @@
           <p id="changes-visible" role="status"></p>
         </div>
         <div id="changes-table" class="table" tabindex="0" role="region" aria-label="Изменения по баркодам" hidden>
-          <table><thead><tr><th>Баркод</th><th>Название</th><th>Было</th><th>Стало</th><th>Разница</th><th>Изменения по МХ</th></tr></thead><tbody id="changes-rows"></tbody></table>
+          <table><thead><tr><th>Баркод</th><th>Название</th><th>Магазин</th><th>Было</th><th>Стало</th><th>Разница</th><th>Изменения по МХ</th></tr></thead><tbody id="changes-rows"></tbody></table>
         </div>
       </div>
     </section>
@@ -173,10 +203,12 @@
           </table>
         </section>
         <section class="panel dashboard-panel dashboard-capacity" data-dashboard-module="capacity">
-          <h2>Загрузка склада</h2>
+          <h2>Загрузка склада</h2><p>Объём остатков: <strong id="volume-total">—</strong></p>
           <p id="dashboard-zones-status">Загрузите сохранённые остатки и справочник МХ.</p>
           <div id="dashboard-zones"></div>
         </section>
+        <section class="panel dashboard-panel" data-dashboard-module="volume-cells"><h2>Топ МХ по объёму</h2><p id="volume-cells-status"></p><ol id="volume-cells"></ol></section>
+        <section class="panel dashboard-panel" data-dashboard-module="volume-stores"><h2>Топ магазинов по объёму</h2><p id="volume-ranking-status"></p><ol id="volume-ranking"></ol></section>
         <section class="panel dashboard-panel dashboard-ranking" data-dashboard-module="ranking">
           <div class="dashboard-heading">
             <h2>Остатки по магазинам</h2>
@@ -189,13 +221,14 @@
         <section class="panel dashboard-panel dashboard-ranking" data-dashboard-module="demand">
           <div class="dashboard-heading">
             <h2>Топ магазинов по расходу</h2>
-            <label>Период <select id="demand-period"><option value="7">7 дней</option><option value="30">30 дней</option></select></label>
+            <label>Период <select id="demand-period"><option value="1">1 сутки</option><option value="7" selected>7 дней</option><option value="30">30 дней</option></select></label>
           </div>
           <p id="demand-status" role="status">Загрузите сохранённые остатки.</p>
           <table class="demand-table" role="table" aria-label="Товары-лидеры по магазинам">
-            <thead><tr><th scope="col">Магазин</th><th scope="col">Товар (НМ)</th><th scope="col">Количество, шт.</th><th scope="col">Среднее, шт./сутки</th></tr></thead>
+            <thead><tr><th scope="col">Магазин</th><th scope="col">Товар (НМ)</th><th scope="col"><button type="button" class="sort-header" data-sort-group="demand" data-sort-key="units">Количество, шт.</button></th><th scope="col"><button type="button" class="sort-header" data-sort-group="demand" data-sort-key="average">Среднее, шт./сутки</button></th></tr></thead>
             <tbody id="demand-ranking" role="rowgroup"></tbody>
           </table>
+          <button id="demand-export" type="button" class="secondary" disabled>Скачать Excel</button>
           <button id="demand-more" class="secondary" type="button" aria-controls="demand-ranking" aria-expanded="false" hidden></button>
         </section>
       <section class="panel dashboard-panel dashboard-trend dashboard-shipments" data-dashboard-module="shipments">
@@ -203,7 +236,8 @@
           <h2>Подготовлено к отгрузке по дням</h2>
           <label>Период <select id="shipment-period"><option value="7">7 дней</option><option value="30">30 дней</option></select></label>
         </div>
-        <p id="shipment-status" role="status">Данные появятся после чтения транзакций WB.</p>
+        <p id="shipment-status" role="status">Загружаем сохранённые отгрузки из Google Таблицы.</p>
+        <button type="button" class="secondary" id="shipment-reload">Загрузить из Google Таблицы</button>
         <dl id="shipment-totals" class="shipment-kpis" aria-label="Итоги за выбранный период" hidden></dl>
         <div class="shipment-legend">
           <span>За день</span><span>Скользящее среднее (до 7 дней)</span>
@@ -219,7 +253,8 @@
         </div>
         <p id="trend-status">Загрузите историю обходов.</p>
         <div id="trend-chart" hidden>
-          <div class="trend-plot" role="group" aria-label="Точки графика по обходам"></div>
+          <div class="shipment-legend"><span>За день</span><span>Скользящее среднее (до 7 дней)</span></div>
+          <div class="trend-plot shipment-plot" role="group" aria-label="Динамика остатков по дням"></div>
           <div class="trend-axis"></div>
           <p id="trend-point-value" role="status"></p>
         </div>
@@ -241,7 +276,7 @@
         <p id="store-summary-status" class="overview-status" role="status">Загрузите сохранённые остатки.</p>
       </header>
       <div id="store-summary-table" class="panel table" tabindex="0" role="region" aria-label="Остатки по магазинам" hidden>
-        <table><thead><tr><th scope="col">Магазин WB</th><th scope="col">МХ с товаром</th><th scope="col">Уникальных НМ</th><th scope="col">Всего штук</th></tr></thead>
+        <table><thead><tr><th scope="col">Магазин WB</th><th scope="col"><button type="button" class="sort-header" data-sort-group="summary" data-sort-key="locations">МХ с товаром</button></th><th scope="col"><button type="button" class="sort-header" data-sort-group="summary" data-sort-key="articles">Уникальных НМ</button></th><th scope="col"><button type="button" class="sort-header" data-sort-group="summary" data-sort-key="units">Всего штук</button></th><th scope="col"><button type="button" class="sort-header" data-sort-group="summary" data-sort-key="litres">Объём, л</button></th></tr></thead>
           <tbody id="store-summary-rows"></tbody>
         </table>
       </div>
@@ -282,7 +317,7 @@
           <p id="map-cell-empty" hidden></p>
           <div id="map-products-table" class="table" tabindex="0" role="region" aria-label="Товары в ячейке" hidden>
             <table>
-              <thead><tr><th scope="col">Название</th><th scope="col">Баркод</th><th scope="col">Артикул WB</th><th scope="col">Магазин WB</th><th scope="col">Количество</th></tr></thead>
+              <thead><tr><th scope="col">Название</th><th scope="col">Баркод</th><th scope="col">Артикул WB</th><th scope="col">Магазин WB</th><th scope="col">Количество</th><th scope="col">Л/ед.</th><th scope="col">Объём БК в МХ</th></tr></thead>
               <tbody id="map-products"></tbody>
             </table>
           </div>
