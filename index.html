@@ -9,7 +9,7 @@
   <title>PFC Analitik</title>
   <link rel="stylesheet" href="style.css?v=1.2.1">
   <script src="stock-xlsx.js?v=1.3.1" defer></script>
-  <script src="app.js?v=1.3.1" defer></script>
+  <script src="app.js?v=1.3.1-pallet-rooms" defer></script>
 <style>
 :is(#server-presence,#status,#read-status,#mobile-reader-status):not(:empty)::before { content: ""; display: inline-block; width: .72em; height: .72em; margin-right: .55em; border-radius: 50%; background: #aebcc7; }
 :is(#server-presence,#status,#read-status,#mobile-reader-status)[data-state="ok"]::before { background: #80df91; }
@@ -299,7 +299,7 @@
       <header class="overview"><h1 id="map-title">Карта склада</h1></header>
       <div class="panel settings page-content">
         <div class="map-tools">
-          <label>Зона <select id="map-zone"><option value="racks">Стеллажи</option><option value="pallets">Паллетные места</option></select></label>
+          <label>Зона <select id="map-zone"><option value="racks">Стеллажи</option><option value="pallet-room-1">Паллеты · Помещение 1</option><option value="pallet-room-2">Паллеты · Помещение 2</option></select></label>
           <form id="map-find"><label>Найти МХ <input id="map-address" placeholder="02.01.03" required></label><button class="secondary">Найти</button></form>
         </div>
         <p id="map-status" role="status">Загрузите остатки, чтобы увидеть занятость.</p>
@@ -345,7 +345,7 @@
           <label for="writer">Ссылка /exec для записи обходов</label>
           <input id="writer" type="url" placeholder="Прежняя ссылка записи">
           <label for="scan-zone">Зона обхода</label>
-          <select id="scan-zone"><option value="warehouse">Все активные МХ</option><option value="racks">Активные стеллажные МХ</option><option value="pallets">Активные паллетные МХ</option><option value="custom">Указать МХ</option></select>
+          <select id="scan-zone"><option value="warehouse">Все активные МХ</option><option value="racks">Активные стеллажные МХ</option><option value="pallets">Все паллетные МХ</option><option value="pallet-room-1">Паллеты · Помещение 1</option><option value="pallet-room-2">Паллеты · Помещение 2</option><option value="custom">Указать МХ</option></select>
           <label for="scan-addresses">Список МХ для выборочного обхода</label>
           <textarea id="scan-addresses" rows="3" placeholder="02.01.01"></textarea>
           <p>Если выбрано несколько МХ, обход идёт параллельно на двух вкладках WB.</p>
@@ -370,8 +370,9 @@
               <label>Ячеек на полку <input id="location-cells" type="number" min="1" max="99" value="3"></label>
             </div>
             <div data-location-mode="pallets" class="form-row" hidden>
-              <label>От номера <input id="location-first" type="number" min="1" max="999" value="351"></label>
-              <label>До номера <input id="location-last" type="number" min="1" max="999" value="370"></label>
+              <label>Помещение <select id="location-room"><option value="01">Помещение 1 · 01.01</option><option value="02">Помещение 2 · 01.02</option><option value="both">Оба помещения</option></select></label>
+              <label>От номера <input id="location-first" type="number" min="1" max="400" value="1"></label>
+              <label>До номера <input id="location-last" type="number" min="1" max="400" value="400"></label>
             </div>
             <button type="submit" class="secondary">Предпросмотр</button>
             <button type="button" id="locations-enable" hidden>Сохранить активными</button>

@@ -370,7 +370,7 @@ function showScanError(message) {
 }
 const scanZone = $('scan-zone');
 const savedScanZone = localStorage.getItem('pfc-scan-zone');
-scanZone.value = ['warehouse', 'racks', 'pallets', 'custom'].includes(savedScanZone)
+scanZone.value = ['warehouse', 'racks', 'pallets', 'pallet-room-1', 'pallet-room-2', 'custom'].includes(savedScanZone)
   ? savedScanZone : scanAddresses.value.trim() ? 'custom' : 'warehouse';
 function updateScanZone() {
   scanAddresses.disabled = scanZone.value !== 'custom';
@@ -402,20 +402,20 @@ function startWarehouse(retry) {
   localStorage.setItem('pfc-writer-url', writer.value.trim());
   localStorage.setItem('pfc-reader-url', address.value.trim());
   localStorage.setItem('pfc-scan-addresses', scanAddresses.value);
-  const usesCatalog = ['warehouse', 'racks', 'pallets'].includes(zone) && !retry;
+  const usesCatalog = zone !== 'custom' && !retry;
   if (usesCatalog && !locationCatalog) {
     showScanError('Сначала загрузите справочник через «Загрузить сохранённые остатки».');
     return;
   }
   const catalog = usesCatalog ? locationCatalog.filter(([mx, active]) => active &&
-    (zone === 'warehouse' || (zone === 'pallets') === mx.startsWith('01.01.')))
+    (zone === 'warehouse' || warehouseZone(mx) === zone || (zone === 'pallets' && warehouseZone(mx) !== 'racks')))
     .map(([mx]) => mx) : undefined;
   if (catalog && !catalog.length) {
     showScanError('В выбранной зоне нет активных МХ.');
     return;
   }
   $('progress').textContent = 'Запускаем обход…';
-  sendWarehouse('pfc:scan', {reader: address.value, writer: writer.value, addresses: scanAddresses.value, zone, catalog, retry});
+  sendWarehouse('pfc:scan', {reader: address.value, writer: writer.value, addresses: scanAddresses.value, zone: zone.startsWith('pallet-room-') ? 'pallets' : zone, catalog, retry});
 }
 $('scan').onclick = () => startWarehouse(false);
 $('retry-scan').onclick = () => startWarehouse(true);
@@ -801,14 +801,20 @@ let locationCatalog = null;
 const mapZone = $('map-zone');
 let mapLoaded = false;
 let mapCells = new Map();
+function warehouseZone(mx) {
+  if (mx.startsWith('01.01.')) return 'pallet-room-1';
+  if (mx.startsWith('01.02.')) return 'pallet-room-2';
+  return 'racks';
+}
+
 const addressPart = number => String(number).padStart(2, '0');
 
 function warehouseGroups() {
   if (locationCatalog) {
     const groups = new Map();
-    const pallets = mapZone.value === 'pallets';
+    const pallets = mapZone.value !== 'racks';
     for (const [mx, active] of locationCatalog) {
-      if (!active || pallets !== mx.startsWith('01.01.')) continue;
+      if (!active || warehouseZone(mx) !== mapZone.value) continue;
       const [rack, shelf, cell] = mx.split('.');
       const group = pallets ? Math.floor((Number(cell) - 1) / 25) : Number(rack);
       if (!groups.has(group)) groups.set(group, []);
@@ -1083,11 +1089,11 @@ function dashboardButton(label, action) {
 }
 
 function dashboardZoneCounts(catalog, cells) {
-  const zones = {pallets: [0, 0, 0], racks: [0, 0, 0]};
+  const zones = {'pallet-room-1': [0, 0, 0], 'pallet-room-2': [0, 0, 0], racks: [0, 0, 0]};
   for (const [address, active] of catalog) {
     if (!active) continue;
     const state = cells.get(address)?.state;
-    zones[address.startsWith('01.01.') ? 'pallets' : 'racks'][
+    zones[warehouseZone(address)][
       state === 'С товаром' ? 0 : state === 'Пусто' ? 1 : 2]++;
   }
   return zones;
@@ -1118,7 +1124,7 @@ function renderDashboardZones() {
   $('volume-ranking-status').textContent = ranking.length ? 'По известному объёму упаковок' : 'Нет данных для сравнения.';
   if (!ready) return;
   const counts = dashboardZoneCounts(locationCatalog, mapCells);
-  for (const [zone, label] of [['pallets', 'Паллетные места'], ['racks', 'Стеллажи']]) {
+  for (const [zone, label] of [['pallet-room-1', 'Паллеты · Помещение 1'], ['pallet-room-2', 'Паллеты · Помещение 2'], ['racks', 'Стеллажи']]) {
     const values = counts[zone];
     const total = values.reduce((sum, value) => sum + value, 0);
     const line = document.createElement('div');
@@ -1152,7 +1158,7 @@ function renderDashboardZones() {
     }), occupancy);
     const zoneVolume = {litres: 0, missing: 0};
     for (const [mx, active] of locationCatalog) {
-      if (active && mx.startsWith('01.01.') === (zone === 'pallets'))
+      if (active && warehouseZone(mx) === zone)
         for (const row of mapCells.get(mx)?.products || []) addVolume(zoneVolume, row);
     }
     const volumeLine = document.createElement('p');
@@ -1210,7 +1216,7 @@ function renderWarehouseMap() {
     const heading = document.createElement('h3');
     heading.textContent = title;
     const cells = document.createElement('div');
-    cells.className = 'map-cells ' + (mapZone.value === 'pallets' ? 'pallets' : '');
+    cells.className = 'map-cells ' + (mapZone.value !== 'racks' ? 'pallets' : '');
     for (const [address, label] of locations) {
       const state = mapCells.get(address)?.state;
       const color = state === 'С товаром' ? 'occupied' : state === 'Пусто' ? 'empty' : 'unknown';
@@ -1247,7 +1253,7 @@ $('map-grid').addEventListener('click', event => {
   if (cell) openMapCell(cell.dataset.address);
 });
 function findMapButton(address) {
-  mapZone.value = address.startsWith('01.01.') ? 'pallets' : 'racks';
+  mapZone.value = warehouseZone(address);
   renderWarehouseMap();
   return [...$('map-grid').querySelectorAll('button')].find(button => button.dataset.address === address);
 }
@@ -1309,15 +1315,18 @@ function locationAddresses(mode, fields) {
   if (mode === 'single') {
     const match = fields.single.trim().match(/^(\d{2,3})\.(\d{2})\.(\d{2,3})$/);
     if (!match || !numeric(match[1], 1, 999) || !numeric(match[2], 1, 99) || !numeric(match[3], 1, 999) ||
-        (Number(match[1]) === 1 && match[2] !== '01')) throw new Error('Введите МХ вида 11.01.01 или 01.01.351.');
+        (Number(match[1]) === 1 && (!['01', '02'].includes(match[2]) || Number(match[3]) > 400))) {
+      throw new Error('Введите адрес стеллажа или паллетный адрес 01.01.01–01.01.400 / 01.02.01–01.02.400.');
+    }
     return [addressPart(Number(match[1])) + '.' + match[2] + '.' + addressPart(Number(match[3]))];
   }
   if (mode === 'pallets') {
-    if (!numeric(fields.first, 1, 999) || !numeric(fields.last, Number(fields.first), 999)) {
-      throw new Error('Укажите диапазон паллет от 1 до 999.');
+    if (!['01', '02', 'both'].includes(fields.room) || !numeric(fields.first, 1, 400) || !numeric(fields.last, Number(fields.first), 400)) {
+      throw new Error('Выберите помещение и укажите диапазон паллет от 1 до 400.');
     }
-    return Array.from({length: Number(fields.last) - Number(fields.first) + 1}, (_, i) =>
-      '01.01.' + addressPart(Number(fields.first) + i));
+    const rooms = fields.room === 'both' ? ['01', '02'] : [fields.room];
+    return rooms.flatMap(room => Array.from({length: Number(fields.last) - Number(fields.first) + 1}, (_, i) =>
+      '01.' + room + '.' + addressPart(Number(fields.first) + i)));
   }
   const firstRack = mode === 'racks' ? fields.rackFirst : fields.rack;
   const lastRack = mode === 'racks' ? fields.rackLast : fields.rack;
@@ -1376,7 +1385,7 @@ $('locations-form').addEventListener('input', clearLocationPreview);
 $('locations-form').onsubmit = event => {
   event.preventDefault();
   try {
-    const fields = Object.fromEntries(['single','rack','rackFirst','rackLast','shelves','cells','first','last']
+    const fields = Object.fromEntries(['single','rack','rackFirst','rackLast','shelves','cells','room','first','last']
       .map(key => [key, $('location-' + key).value]));
     locationPreview = locationAddresses($('location-mode').value, fields);
     $('locations-status').textContent = 'Адресов в списке: ' + locationPreview.length;
